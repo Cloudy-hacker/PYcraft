@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-Сетевая логика клиента: чат, команды, двери, состояние, зомби, дроп, время
+Сетевая логика клиента: чат, команды, двери, состояние, зомби с сервера
 """
 import logging
 from constants import *
 from entities import Zombie
-from items import DroppedItem
 
 logger = logging.getLogger(__name__)
 
+# ВАЖНО: без пробелов в конце! команды, которые исполняет СЕРВЕР
 SERVER_CMDS = set(["op", "kick", "ban", "unban", "save", "stop",
-                   "mute", "unmute", "guest", "player", "pl", "broadcast", "bc"])
+                   "mute", "unmute", "guest", "player", "pl", "broadcast", "bc", "time"])
 
 
 class NetworkClientLogic:
@@ -42,29 +42,9 @@ class NetworkClientLogic:
         if self.client.connected:
             self.client.send({"type": "door_update", "tx": tx, "ty": ty, "open": open_state})
 
-    def _send_drop_item(self, item_name, count, x, y):
-        if self.client.connected:
-            self.client.send({"type": "drop_item", "item": item_name, "count": count, "x": x, "y": y})
-
-    def _send_pickup(self, drop_id):
-        if self.client.connected:
-            self.client.send({"type": "pickup_drop", "id": drop_id})
-
     def _send_attack(self, zid, damage):
         if self.client.connected:
             self.client.send({"type": "attack_zombie", "id": zid, "damage": damage})
-
-    def _send_death_drop(self, items, x, y):
-        if self.client.connected:
-            self.client.send({"type": "death_drop", "items": items, "x": x, "y": y})
-
-    def _add_remote_drop(self, d):
-        name = d.get("item")
-        if name not in self.ALL_ITEMS:
-            return
-        drop = DroppedItem(d.get("x", 0), d.get("y", 0), self.ALL_ITEMS[name], d.get("count", 1))
-        drop.drop_id = d.get("id")
-        self.dropped_items.append(drop)
 
     def _process_network(self):
         for msg in self.client.get_messages():
@@ -80,7 +60,7 @@ class NetworkClientLogic:
                     self.py = spawn_y
                     logger.info("Спавн на ({:.0f}, {:.0f})".format(self.px, self.py))
                 else:
-                    cx, cy = MAP_W // 2, MAP_H // 2
+                    cx, cy = self.map_w // 2, self.map_h // 2
                     self.px = cx * TILE + TILE // 2
                     self.py = cy * TILE + TILE // 2
             elif t == "world_state":
@@ -134,6 +114,15 @@ class NetworkClientLogic:
                 if pid in self.other_players:
                     self.other_players[pid]["x"] = msg.get("x", 0)
                     self.other_players[pid]["y"] = msg.get("y", 0)
+            elif t == "zombies_update":
+                self.zombies = []
+                for z in msg.get("zombies", []):
+                    zz = Zombie(z.get("x", 0), z.get("y", 0))
+                    zz.zid = z.get("id")
+                    zz.hp = z.get("hp", 10)
+                    self.zombies.append(zz)
+            elif t == "damage_player":
+                self.hp -= msg.get("amount", 0)
             elif t == "block_update":
                 tx, ty = msg.get("tx"), msg.get("ty")
                 b = msg.get("block", 0)
@@ -144,29 +133,6 @@ class NetworkClientLogic:
             elif t == "door_update":
                 tx, ty = msg.get("tx"), msg.get("ty")
                 self.doors[(tx, ty)] = bool(msg.get("open"))
-            elif t in ("zombies_init", "zombies_update"):
-                self.zombies = []
-                for z in msg.get("zombies", []):
-                    zz = Zombie(z.get("x", 0), z.get("y", 0))
-                    zz.zid = z.get("id")
-                    zz.hp = z.get("hp", 10)
-                    self.zombies.append(zz)
-            elif t == "drops_init":
-                self.dropped_items = []
-                for d in msg.get("drops", []):
-                    self._add_remote_drop(d)
-            elif t == "drop_add":
-                self._add_remote_drop(msg)
-            elif t == "drop_remove":
-                did = msg.get("id")
-                self.dropped_items = [d for d in self.dropped_items
-                                      if getattr(d, "drop_id", None) != did]
-            elif t == "pickup_ok":
-                name = msg.get("item")
-                if name in self.ALL_ITEMS:
-                    self._pickup(self.ALL_ITEMS[name], msg.get("count", 1))
-            elif t == "damage_player":
-                self.hp -= msg.get("amount", 0)
             elif t == "time_update":
                 self.day_timer = msg.get("day_timer", 0)
             elif t == "chat":

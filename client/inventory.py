@@ -81,9 +81,12 @@ class Inventory:
             if dist < 40:
                 if self.game_mode == "client" and self.client.connected:
                     did = getattr(dropped, "drop_id", None)
-                    if did is not None:
-                        self._send_pickup(did)
-                        return True
+                    if did is None and not getattr(dropped, "local_drop", False):
+                        # не знаем серверный id дропа — НЕ подбираем локально,
+                        # иначе дроп исчезнет только у этого клиента (рассинхрон)
+                        return False
+                    self._send_pickup(did)
+                    return True
                 self._pickup(dropped.item, dropped.count)
                 self.dropped_items.pop(i)
                 return True
@@ -99,7 +102,7 @@ class Inventory:
         return True
 
     def _attack_zombie(self, pos):
-        if self.drone_mode:
+        if self.map_mode:
             return False
         if not self._check_distance(pos):
             return False
@@ -112,9 +115,12 @@ class Inventory:
             if dist < 40:
                 if self.game_mode == "client" and self.client.connected:
                     self._send_attack(getattr(zombie, "zid", None), damage)
+                    # зомби с сервера удаляет сервер; дроп ягод считаем локально
+                    if zombie.hp - damage <= 0:
+                        self._roll_berry_drop(zombie)
                     return True
                 if zombie.take_damage(damage):
-                    self.zombies.pop(i)
+                    self._on_zombie_death(zombie)
                 return True
         return False
 

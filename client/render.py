@@ -7,65 +7,108 @@ from constants import *
 
 
 class Render:
+    CHUNK = 16  # тайлов в чанке травы (16x16 тайлов = 512x512 px)
+
+    def _grass_chunk(self, cx, cy, zoom):
+        """Поверхность чанка травы. Трава теперь постоянных цветов, поэтому
+        чанк можно кешировать; для режима карты кешируется и масштабированная
+        копия. Один blit на чанк вместо ~256 draw.rect — главный выигрыш FPS."""
+        key = (cx, cy, zoom)
+        cache = getattr(self, "_chunk_cache", None)
+        if cache is None:
+            cache = self._chunk_cache = {}
+        surf = cache.get(key)
+        if surf is not None:
+            return surf
+        base = pygame.Surface((self.CHUNK * TILE, self.CHUNK * TILE))
+        for ty in range(self.CHUNK):
+            for tx in range(self.CHUNK):
+                color = self.grass.get((cx * self.CHUNK + tx, cy * self.CHUNK + ty), C_BG)
+                base.fill(color, (tx * TILE, ty * TILE, TILE, TILE))
+        if zoom != 1.0:
+            size = (max(1, int(base.get_width() * zoom)),
+                    max(1, int(base.get_height() * zoom)))
+            surf = pygame.transform.scale(base, size)
+            cache[key] = surf   # масштабированные кешируем отдельно от базовых
+        else:
+            surf = base
+            cache[key] = surf
+        if len(cache) > 120:    # ограничение памяти кеша
+            cache.pop(next(iter(cache)))
+        return surf
+
+    def _zoomed(self, surf, zoom):
+        """Спрайт, масштабированный под зум (с кешем по уровню зума)"""
+        if zoom == 1.0:
+            return surf
+        cache = getattr(self, "_zoom_sprite_cache", None)
+        if cache is None:
+            cache = self._zoom_sprite_cache = {}
+        key = (id(surf), zoom)
+        out = cache.get(key)
+        if out is None:
+            out = pygame.transform.scale(
+                surf, (max(1, int(surf.get_width() * zoom)),
+                       max(1, int(surf.get_height() * zoom))))
+            cache[key] = out
+        return out
+
     def _draw_game(self):
         self.screen.fill(C_BG)
-        zoom = self.drone_zoom if self.drone_mode else 1.0
-        if self.drone_mode:
-            x0 = max(0, self.cam_x // TILE - 1)
-            y0 = max(0, self.cam_y // TILE - 1)
-            x1 = min(MAP_W, x0 + self.drone_tiles * 2 + 3)
-            y1 = min(MAP_H, y0 + self.drone_tiles * 2 + 3)
-        else:
-            x0 = max(0, self.cam_x // TILE - 1)
-            y0 = max(0, self.cam_y // TILE - 1)
-            x1 = min(MAP_W, (self.cam_x + W) // TILE + 2)
-            y1 = min(MAP_H, (self.cam_y + H) // TILE + 2)
-        for ty in range(y0, y1):
-            for tx in range(x0, x1):
-                sx = int((tx * TILE - self.cam_x) * zoom)
-                sy = int((ty * TILE - self.cam_y) * zoom)
-                ts = int(TILE * zoom)
-                gc = self.grass.get((tx, ty), C_BG)
-                r = int(gc[0] * self.brightness)
-                g = int(gc[1] * self.brightness)
-                b = int(gc[2] * self.brightness)
-                pygame.draw.rect(self.screen, (r, g, b), (sx, sy, ts, ts))
+        zoom = self.map_zoom if self.map_mode else 1.0
+        # видимая область в тайлах: только то, что попадает на экран
+        x0 = max(0, int(self.cam_x // TILE) - 1)
+        y0 = max(0, int(self.cam_y // TILE) - 1)
+        x1 = min(self.map_w, int((self.cam_x + W / zoom) // TILE) + 2)
+        y1 = min(self.map_h, int((self.cam_y + H / zoom) // TILE) + 2)
+        # --- трава чанками ---
+        c0x = x0 // self.CHUNK
+        c0y = y0 // self.CHUNK
+        c1x = x1 // self.CHUNK
+        c1y = y1 // self.CHUNK
+        chunk_px = int(self.CHUNK * TILE * zoom)
+        for cy in range(c0y, c1y + 1):
+            for cx in range(c0x, c1x + 1):
+                sx = int((cx * self.CHUNK * TILE - self.cam_x) * zoom)
+                sy = int((cy * self.CHUNK * TILE - self.cam_y) * zoom)
+                self.screen.blit(self._grass_chunk(cx, cy, zoom), (sx, sy))
         current_time = time.time()
         for dropped in self.dropped_items:
             sx = int((dropped.x - self.cam_x) * zoom)
             sy = int((dropped.y - self.cam_y + dropped.get_bob_y(current_time)) * zoom)
+            if sx < -40 or sx > W + 40 or sy < -40 or sy > H + 40:
+                continue    # за экраном — не рисуем
             shadow_y = int((dropped.y - self.cam_y + 8) * zoom)
             pygame.draw.ellipse(self.screen, (40, 60, 30), (sx - 8, shadow_y, 16, 6))
-            self.screen.blit(dropped.item.icon, (sx - 12, sy - 12))
+            self.screen.blit(self._zoomed(dropped.item.icon, zoom), (sx - 12, sy - 12))
             if dropped.count > 1:
                 t = self.font_small.render(str(dropped.count), True, C_TEXT)
                 self.screen.blit(t, (sx + 8, sy + 8))
+        sprite_map = {
+            T_TREE: self.sprites.tree, T_STONE: self.sprites.stone,
+            T_WALL: self.sprites.wall, T_FOUND: self.sprites.foundation,
+            T_BERRY: self.sprites.berry, T_DEV: self.sprites.dev,
+            T_FAST_DEV: self.sprites.fast_dev,
+        }
         for ty in range(y0, y1):
             for tx in range(x0, x1):
+                b = self.world.get((tx, ty), T_EMPTY)
+                if b == T_EMPTY:
+                    continue
                 sx = int((tx * TILE - self.cam_x) * zoom)
                 sy = int((ty * TILE - self.cam_y) * zoom)
-                b = self.world.get((tx, ty), T_EMPTY)
-                if b == T_TREE:
-                    self.screen.blit(self.sprites.tree, (sx, sy))
-                elif b == T_STONE:
-                    self.screen.blit(self.sprites.stone, (sx, sy))
-                elif b == T_WALL:
-                    self.screen.blit(self.sprites.wall, (sx, sy))
-                elif b == T_FOUND:
-                    self.screen.blit(self.sprites.foundation, (sx, sy))
-                elif b == T_BERRY:
-                    self.screen.blit(self.sprites.berry, (sx, sy))
-                elif b == T_DEV:
-                    self.screen.blit(self.sprites.dev, (sx, sy))
-                elif b == T_FAST_DEV:
-                    self.screen.blit(self.sprites.fast_dev, (sx, sy))
-                elif b == T_DOOR:
-                    ds = self.sprites.door_open if self.doors.get((tx, ty), False) else self.sprites.door_closed
-                    self.screen.blit(ds, (sx, sy))
+                if b == T_DOOR:
+                    surf = self.sprites.door_open if self.doors.get((tx, ty), False) else self.sprites.door_closed
+                else:
+                    surf = sprite_map.get(b)
+                if surf is not None:
+                    self.screen.blit(self._zoomed(surf, zoom), (sx, sy))
         for zombie in self.zombies:
             sx = int((zombie.x - self.cam_x) * zoom)
             sy = int((zombie.y - self.cam_y) * zoom)
-            self.screen.blit(self.sprites.zombie, (sx - 16, sy - 16))
+            if sx < -40 or sx > W + 40 or sy < -40 or sy > H + 40:
+                continue
+            self.screen.blit(self._zoomed(self.sprites.zombie, zoom), (sx - 16, sy - 16))
             hp_ratio = max(0, zombie.hp) / 10
             pygame.draw.rect(self.screen, (100, 0, 0), (sx - 15, sy - 22, 30, 4))
             pygame.draw.rect(self.screen, (0, 200, 0), (sx - 15, sy - 22, 30 * hp_ratio, 4))
@@ -74,26 +117,29 @@ class Render:
         for pid, pd in self.other_players.items():
             sx = int((pd["x"] - self.cam_x) * zoom)
             sy = int((pd["y"] - self.cam_y) * zoom)
-            self.screen.blit(self.sprites.player2[0], (sx - 16, sy - 16))
+            if sx < -40 or sx > W + 40 or sy < -40 or sy > H + 40:
+                continue
+            self.screen.blit(self._zoomed(self.sprites.player2[0], zoom), (sx - 16, sy - 16))
             ns = self.font_small.render(pd["name"], True, C_TEXT)
             self.screen.blit(ns, (sx - ns.get_width() // 2, sy - 25))
         px = int((self.px - self.cam_x) * zoom)
         py = int((self.py - self.cam_y) * zoom)
-        if self.drone_mode:
+        if self.map_mode:
             pygame.draw.circle(self.screen, (255, 0, 0), (px, py), 8)
             pygame.draw.circle(self.screen, (200, 0, 0), (px, py), 8, 2)
         else:
             phase = 0 if self.moving and int(self.walk_time) % 2 == 0 else 1
             self.screen.blit(self.sprites.player[phase], (px - 16, py - 16))
+        self._draw_night_overlay()
         self._draw_hotbar()
         self._draw_ui()
         if self.sprites_warning:
             warning_text = "Внимание! Спрайты не обнаружены!"
             warning_surface = self.font.render(warning_text, True, (255, 0, 0))
             self.screen.blit(warning_surface, (10, H - 30))
-        hint = "E-инв | F-дрон | F2-спрайты | F3-debug | T-чат | Q-выброс" if not self.inv_open and not self.dev_menu.open else "E - закрыть"
-        if self.drone_mode:
-            hint += " [ДРОН]"
+        hint = "E-инв | F-карта | F2-спрайты | F3-debug | T-чат | Q-выброс" if not self.inv_open and not self.dev_menu.open else "E - закрыть"
+        if self.map_mode:
+            hint += " [КАРТА x{:.2f}]".format(self.map_zoom)
         self.screen.blit(self.font.render(hint, True, C_TEXT), (10, 10))
         if self.inv_open:
             self._draw_inventory()
@@ -109,6 +155,20 @@ class Render:
             self._draw_debug()
         self._draw_chat()
         pygame.display.flip()
+
+    def _draw_night_overlay(self):
+        """Полноэкранное затемнение дня/ночи: затемняет ВСЁ (раньше темнела
+        только трава, а деревья/зомби/игрок оставались яркими).
+        Поверхность кешируется по уровню затемнения, чтобы не пересоздавать кадр."""
+        darkness = int((1.0 - self.brightness) * 220)
+        if darkness <= 0:
+            return
+        cache = getattr(self, "_dark_cache", None)
+        if cache is None or cache[0] != darkness:
+            surf = pygame.Surface((W, H), pygame.SRCALPHA)
+            surf.fill((0, 0, 25, darkness))
+            self._dark_cache = (darkness, surf)
+        self.screen.blit(self._dark_cache[1], (0, 0))
 
     def _draw_ui(self):
         pygame.draw.rect(self.screen, (100, 0, 0), (10, 50, 100, 10))
@@ -207,8 +267,15 @@ class Render:
         if out_item:
             self.screen.blit(out_item.icon, (x + 160, y + i * 45 + 10))
 
+    def _alpha_rect(self, color, rect):
+        """Полупрозрачный прямоугольник: draw.rect игнорирует альфу на экране,
+        поэтому рисуем через SRCALPHA-поверхность (color = (r, g, b, a))."""
+        surf = pygame.Surface((rect[2], rect[3]), pygame.SRCALPHA)
+        surf.fill(color)
+        self.screen.blit(surf, (rect[0], rect[1]))
+
     def _draw_debug(self):
-        pygame.draw.rect(self.screen, (0, 0, 0, 180), (10, 10, 320, 240))
+        self._alpha_rect((0, 0, 0, 180), (10, 10, 320, 240))
         pygame.draw.rect(self.screen, (100, 100, 100), (10, 10, 320, 240), 1)
         phase = self.day_timer / PHASE_LENGTH
         if phase < 1:
@@ -220,19 +287,19 @@ class Render:
         else:
             time_text = "Ночь"
         lines = [
-            "PYcraft 2.0 — Debug",
+            "PYcraft 2.1 — Debug",
             "FPS: {}".format(self.fps),
             "Игрок: ({:.0f}, {:.0f})".format(self.px, self.py),
             "Камера: ({}, {})".format(self.cam_x, self.cam_y),
             "Мир: {} тайлов".format(len(self.world)),
-            "Трава: {} тайлов".format(len(self.grass)),
+            "Карта: {}x{}".format(self.map_w, self.map_h),
             "Зомби: {}".format(len(self.zombies)),
             "Время: {} ({:.0f}с)".format(time_text, self.day_timer),
             "Яркость: {:.2f}".format(self.brightness),
             "HP: {} | Голод: {}".format(int(self.hp), int(self.hunger)),
             "Роль: {}".format(self.role),
             "Режим: {}".format(self.game_mode),
-            "Дрон: {}".format('вкл' if self.drone_mode else 'выкл'),
+            "Карта: {}".format('вкл' if self.map_mode else 'выкл'),
             "Спрайты: {}".format('польз.' if self.use_custom_sprites else 'Python'),
             "Подключено: {}".format(self.client.connected),
         ]
@@ -249,7 +316,7 @@ class Render:
             ts = self.font_small.render(msg["text"], True, c)
             self.screen.blit(ts, (chat_x, chat_y + i * 18))
         if self.chat_input_active:
-            pygame.draw.rect(self.screen, (0, 0, 0, 180), (chat_x, H - 40, 400, 30))
+            self._alpha_rect((0, 0, 0, 180), (chat_x, H - 40, 400, 30))
             it = self.font_small.render(self.chat_input, True, C_TEXT)
             self.screen.blit(it, (chat_x + 5, H - 35))
 

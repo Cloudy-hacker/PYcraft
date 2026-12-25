@@ -75,7 +75,7 @@ class PlayerLogic:
         self.add_chat_message("Ваши вещи ({} шт.) остались на месте смерти.".format(dropped_count), (255, 200, 100))
         self.hp = 100
         self.hunger = 100
-        cx, cy = MAP_W // 2, MAP_H // 2
+        cx, cy = self.map_w // 2, self.map_h // 2
         self.px = cx * TILE + TILE // 2
         self.py = cy * TILE + TILE // 2
         self.inv_open = False
@@ -91,11 +91,18 @@ class PlayerLogic:
         running = keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL]
         hunger_rate = 1.5 if running else 1.0
         self.hunger_timer += dt
-        if self.hunger_timer >= 10:
+        if self.hunger_timer >= 10 and not self.creative:
             self.hunger_timer = 0
             self.hunger = max(0, self.hunger - hunger_rate)
-        if self.hunger <= 0:
+        if self.hunger <= 0 and not self.creative:
             self.hp = max(0, self.hp - 1)
+        if self.creative:
+            # креатив: голод не тратится, урон не убивает, hp всегда максимум
+            self.hunger = 100
+            self.hp = 100
+        if self.god_mode and not self.creative:
+            # режим бога (кнопка в dev-кубе): hp держится на максимуме
+            self.hp = 999999
         if self.hunger >= 60 and self.hp < 100:
             self.regen_timer += dt
             if self.regen_timer >= 1.0:
@@ -106,7 +113,7 @@ class PlayerLogic:
             self._on_death()
             return False
 
-        if self.q_held and not self.inv_open and not self.dev_menu.open and not self.drone_mode:
+        if self.q_held and not self.inv_open and not self.dev_menu.open and not self.map_mode:
             ctrl_held = keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL]
             if not ctrl_held:
                 self.q_timer += dt
@@ -114,7 +121,7 @@ class PlayerLogic:
                     self.q_timer = 0.0
                     self._drop_one()
 
-        if not self.drone_mode:
+        if not self.map_mode:
             dx = dy = 0
             current_speed = self.speed * 2 if running else self.speed
             if keys[pygame.K_w] or keys[pygame.K_UP]:
@@ -138,17 +145,16 @@ class PlayerLogic:
             if not self._check_collision(self.px, new_py):
                 self.py = new_py
             half = TILE // 2
-            self.px = max(half, min(MAP_W * TILE - half, self.px))
-            self.py = max(half, min(MAP_H * TILE - half, self.py))
+            self.px = max(half, min(self.map_w * TILE - half, self.px))
+            self.py = max(half, min(self.map_h * TILE - half, self.py))
             dist_moved = math.sqrt((self.px - self.last_debug_x) ** 2 + (self.py - self.last_debug_y) ** 2)
             if dist_moved >= 10 * TILE:
                 self.last_debug_x = self.px
                 self.last_debug_y = self.py
         else:
-            world_view = self.drone_tiles * TILE * 2
-            base_cam_x = int(self.px - world_view / 2)
-            base_cam_y = int(self.py - world_view / 2)
-            self.cam_x = base_cam_x - self.drone_cam_offset[0]
-            self.cam_y = base_cam_y - self.drone_cam_offset[1]
-            self.drone_zoom = min(W / world_view, H / world_view)
+            # режим карты: камера центрируется на игроке, зум колесиком,
+            # перетаскивание мышью сдвигает обзор
+            self.map_zoom = max(0.25, min(4.0, self.map_zoom))
+            self.cam_x = int(self.px - W / (2 * self.map_zoom)) + self.map_cam_offset[0]
+            self.cam_y = int(self.py - H / (2 * self.map_zoom)) + self.map_cam_offset[1]
         return True
